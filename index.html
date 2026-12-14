@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nas taamaglagch</title>
+<style>
+  :root{--bg:#0f1220;--card:#1a1f36;--text:#eef0fa;--muted:#9aa3c7;--accent:#6c8cff}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text);display:flex;justify-content:center;padding:24px}
+  .wrap{max-width:720px;width:100%}
+  h1{margin:0 0 4px}
+  p.sub{color:var(--muted);margin:0 0 20px}
+  .card{background:var(--card);border-radius:16px;padding:16px}
+  .tabs{display:flex;gap:8px;margin-bottom:12px}
+  button{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:10px 16px;font-size:15px;cursor:pointer}
+  button.secondary{background:#2b3254}
+  button:disabled{opacity:.5;cursor:default}
+  .stage{position:relative;display:inline-block;max-width:100%;min-height:200px}
+  video,img{max-width:100%;display:block;border-radius:12px}
+  canvas{position:absolute;left:0;top:0}
+  #status{margin:12px 0;color:var(--muted)}
+  #result{margin-top:12px;font-size:20px;font-weight:600}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🔍 Nas taamaglagch</h1>
+  <p class="sub">Hunii tsaraig harj heden nastai baih magadlaltai ve gedgiig helne. Zurag server ruu ilgeegdehgui, buh yum taniy browser deer ajillana.</p>
+  <div class="card">
+    <div class="tabs">
+      <button id="camBtn">📷 Camera</button>
+      <button id="fileBtn" class="secondary">🖼️ Zurag songoh</button>
+      <input type="file" id="file" accept="image/*" class="hidden">
+    </div>
+    <div id="status">Model achaalj baina...</div>
+    <div class="stage" id="stage">
+      <video id="video" class="hidden" autoplay muted playsinline></video>
+      <img id="img" class="hidden" alt="">
+      <canvas id="overlay"></canvas>
+    </div>
+    <div id="result"></div>
+  </div>
+</div>
+<script src="lib/face-api.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), img = $('img'), canvas = $('overlay'), statusEl = $('status'), resultEl = $('result');
+let loop = null, ages = [];
+
+const opts = () => new faceapi.TinyFaceDetectorOptions({inputSize: 416, scoreThreshold: 0.5});
+
+async function init(){
+  try{
+    await faceapi.nets.tinyFaceDetector.loadFromUri('models');
+    await faceapi.nets.ageGenderNet.loadFromUri('models');
+    statusEl.textContent = 'Beltgel hangagdlaa. Camera asaah esvel zurag songono uu.';
+  }catch(e){
+    statusEl.textContent = 'Model achaalj chadsangui. index.html-iig shuud neegeh bish, local server ashiglana uu (README-g harna uu). ' + e.message;
+  }
+}
+
+function smooth(age){
+  ages.push(age); if(ages.length > 15) ages.shift();
+  return ages.reduce((a,b)=>a+b,0)/ages.length;
+}
+
+function draw(source, w, h, detections){
+  canvas.width = w; canvas.height = h;
+  canvas.style.width = source.clientWidth + 'px';
+  canvas.style.height = source.clientHeight + 'px';
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0,0,w,h);
+  detections.forEach(d=>{
+    const {x,y,width,height} = d.detection.box;
+    ctx.strokeStyle = '#6c8cff'; ctx.lineWidth = Math.max(2, w/250);
+    ctx.strokeRect(x,y,width,height);
+    const label = '~' + Math.round(d.age) + ' nas';
+    ctx.font = `bold ${Math.max(16, w/28)}px system-ui`;
+    const tw = ctx.measureText(label).width + 12, th = Math.max(16, w/28) + 10;
+    ctx.fillStyle = '#6c8cff'; ctx.fillRect(x, Math.max(0,y-th), tw, th);
+    ctx.fillStyle = '#fff'; ctx.fillText(label, x+6, Math.max(th-8, y-8));
+  });
+}
+
+function report(dets){
+  if(!dets.length){ resultEl.textContent = 'Nuur oldsongui 😕'; return; }
+  resultEl.textContent = dets.length === 1
+    ? `Ene hun ~${Math.round(dets[0].age)} nastai baih magadlaltai.`
+    : dets.map((d,i)=>`Hun ${i+1}: ~${Math.round(d.age)} nas`).join('  |  ');
+}
+
+async function analyzeImage(){
+  const dets = await faceapi.detectAllFaces(img, opts()).withAgeAndGender();
+  draw(img, img.naturalWidth, img.naturalHeight, dets);
+  report(dets);
+}
+
+$('fileBtn').onclick = () => $('file').click();
+$('file').onchange = e => {
+  const f = e.target.files[0]; if(!f) return;
+  stopCamera();
+  img.onload = async () => {
+    img.classList.remove('hidden'); video.classList.add('hidden');
+    statusEl.textContent = 'Shalgaj baina...';
+    await analyzeImage();
+    statusEl.textContent = 'Duuslaa.';
+  };
+  img.src = URL.createObjectURL(f);
+};
+
+function stopCamera(){
+  clearInterval(loop); loop = null;
+  if(video.srcObject){ video.srcObject.getTracks().forEach(t=>t.stop()); video.srcObject = null; }
+}
+
+$('camBtn').onclick = async () => {
+  try{
+    stopCamera(); ages = [];
+    const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
+    video.srcObject = stream;
+    img.classList.add('hidden'); video.classList.remove('hidden');
+    await video.play();
+    statusEl.textContent = 'Camera ajillaj baina...';
+    loop = setInterval(async () => {
+      const dets = await faceapi.detectAllFaces(video, opts()).withAgeAndGender();
+      if(dets.length === 1) dets[0].age = smooth(dets[0].age);
+      draw(video, video.videoWidth, video.videoHeight, dets);
+      report(dets);
+    }, 300);
+  }catch(e){
+    statusEl.textContent = 'Camera neej chadsangui: ' + e.message;
+  }
+};
+init();
+</script>
+</body>
+</html>
